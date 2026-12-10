@@ -22,14 +22,14 @@ net PnL, 10 SOL paper capital).
   flush low on broad short-window buying); and the **second wave** (a
   ≥ 15% pullback from the peak, then a reclaim of that peak on fresh
   broad inflow). Flush and wave entries carry a 1.33x stake.
-- **Pyramid sizing.** Buys start at 0.15 SOL and add 0.5 SOL on every 1%
-  price step while window flow stays positive, up to a 4.5 SOL stake
+- **Pyramid sizing.** Buys start at 0.10 SOL and add 0.6 SOL on every 0.6%
+  price step while window flow stays positive, up to a 5.5 SOL stake
   target per position (12 SOL total exposure cap), each add capped by
   the curve's 1%-of-reserve order limit.
-- **Graduation-ride exits.** 30% hard stop, quarter-position take-profit
-  at +100%, 50% trailing stop armed at +120%, a flow-fade exit that only
+- **Graduation-ride exits.** 30% hard stop, a 35% take-profit tranche
+  at +120%, 50% trailing stop armed at +120%, a flow-fade exit that only
   fires in profit, instant exit on a creator sell, dead-money exit at
-  100 slots. Near graduation depth (≥ 45 SOL reserve) the fade and trail
+  100 slots. Near graduation depth (≥ 42 SOL reserve) the fade and trail
   exits stand down.
 - **Drawdown governor.** New stakes throttle from 15% marked drawdown
   and stop at 35%, inside the 50% guardrail.
@@ -40,12 +40,14 @@ net PnL, 10 SOL paper capital).
 
 Sizing was chosen on 7 overlapping 6h windows of the kit dev tape
 (stride 3h), because the final is one unseen 6h window: this parameter
-set was positive in all 7 (median +4.77 SOL, worst +0.12, mean at 2x
-fees +2.92 SOL, worst-window drawdown 22.7%, at least 26 round-tripped
-coins per window), where the earlier conservative sizing (1.5 SOL
-stake, 15% governor stop) managed a +2.56 median with a negative worst
-window. Full-tape local grade: +12.94 SOL net (2x fees +10.88, drawdown
-20.6%, 76 coins, 325 fills).
+set was positive in all 7 (median +4.71 SOL, worst +0.39, mean +3.84,
+mean at 2x fees +3.18 SOL, worst-window drawdown 25.6%). Official
+grade-local: +13.78 SOL net (2x fees +12.01, drawdown 23.8%, 76 coins,
+327 fills). A ~75-variant re-sweep against the live board (deeper
+stakes, faster adds, re-entries, tighter entries, runner extension, a
+graduation shape) found no sizing that beats this one on the windows;
+the take-profit tranche timing was the one lever that improved the
+grade, the window mean and the 2x-fee result together.
 
 The bot is a pure function of the replay batches — no clock, no
 randomness, no network — so two runs over the same data emit

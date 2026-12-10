@@ -32,8 +32,11 @@
 //     at 5.75 the drawdown governor starts cutting a whole window.
 //
 // Exits ride graduations rather than scalp noise: a 30% hard stop against
-// cost cuts losers, a 40% take-profit tranche at +100% banks part of
-// a runner, a 50% trailing stop armed at +120% guards the rest, the
+// cost cuts losers, a 35% take-profit tranche at +120% banks part of
+// a runner (rev2: banking later and slightly less lifted the official
+// grade and the 7-window mean together — the two dev runners paid more
+// through the +100..120% stretch than the tranche protected), a 50%
+// trailing stop armed at +120% guards the rest, the
 // flow-fade exit (net flow over 60 slots below -0.15 SOL) fires only
 // while the position is in profit, a creator sell exits at once, and a
 // dead-money exit closes positions that never moved within 100 slots.
@@ -45,7 +48,16 @@
 // windows (median +4.71 SOL, worst +0.39, mean at 2x fees +3.18, worst
 // window drawdown 25.6%), improving the worst-window floor over the
 // incumbent sizing (median +4.77, worst +0.12) while lifting the
-// official dev grade from +12.24 to +13.32 SOL. The final is one unseen 6h window, so the
+// official dev grade from +12.24 to +13.32 SOL. Rev2 re-swept ~75
+// variants against the live board (leader +54 SOL on 697 fills / 43
+// mints): deeper stakes, faster adds, re-entries, entry tightening,
+// house-money runner extension and a graduation shape all failed to
+// beat this sizing on the windows — any stake increase flips one
+// window's big winner through cost-ratio exits, and the dead-money
+// exit proved load-bearing. The one lever that improved every axis
+// was the take-profit tranche (35% at +120%): window mean +3.73 ->
+// +3.84, official grade +13.32 -> +13.78 SOL, 2x-fee grade +11.55 ->
+// +12.01, drawdown unchanged. The final is one unseen 6h window, so the
 // cross-window floor is what the sizing buys. A drawdown governor
 // throttles new stakes from 15% marked drawdown and stops new main
 // entries at 35%, inside the 50% guardrail.
@@ -185,6 +197,23 @@ export interface Params {
   govThrottleDd: number;
   govStopDd: number;
   govMinScale: number;
+  /** Runner extension: once a position's close value reaches cost * runnerExtMinRatio,
+   *  adds may continue up to stakeTarget * runnerExtMult (house-money pyramid). */
+  runnerExtMult: number;
+  runnerExtMinRatio: number;
+  /** Pyramid adds may continue up to this real SOL depth (entries use maxRqSol). */
+  addMaxRqSol: number;
+  /** Once peak close value reaches cost * fadeStandDownRatio, the flow-fade exit
+   *  stands down (the position was a runner; only stop/trail/creator exits apply). */
+  fadeStandDownRatio: number;
+  /** Once peak close value reaches cost * stopStandDownRatio, the hard stop stands
+   *  down (trail/fade/creator exits still apply). */
+  stopStandDownRatio: number;
+  /** Graduation shape: entries on deep curves approaching completion. */
+  gradMinRqSol: number;
+  gradMult: number;
+  gradShortBuyers: number;
+  gradShortNetSol: number;
 }
 
 export const DEFAULT_PARAMS: Params = {
@@ -227,8 +256,8 @@ export const DEFAULT_PARAMS: Params = {
   buySlipBps: 1500,
   maxExposureSol: 12,
   stopLoss: 0.3,
-  tp1Up: 1,
-  tp1Part: 0.4,
+  tp1Up: 1.2,
+  tp1Part: 0.35,
   trail: 0.5,
   trailArm: 1.2,
   fadeWindow: 60,
@@ -253,6 +282,15 @@ export const DEFAULT_PARAMS: Params = {
   govThrottleDd: 0.15,
   govStopDd: 0.35,
   govMinScale: 0.25,
+  runnerExtMult: 1,
+  runnerExtMinRatio: 2,
+  addMaxRqSol: 80,
+  fadeStandDownRatio: 99,
+  stopStandDownRatio: 99,
+  gradMinRqSol: 9999,
+  gradMult: 1.5,
+  gradShortBuyers: 5,
+  gradShortNetSol: 1.5,
 };
 
 const LAMPORTS = 1e9;
@@ -300,7 +338,7 @@ interface PositionBook {
   filled: boolean;
 }
 
-type Shape = 'momentum' | 'wave' | 'flush';
+type Shape = 'momentum' | 'wave' | 'flush' | 'grad';
 
 export function createStrategy(p: Params = DEFAULT_PARAMS): Bot {
   const books = new Map<Pubkey, CoinBook>();
@@ -447,6 +485,14 @@ export function createStrategy(p: Params = DEFAULT_PARAMS): Bot {
     ) {
       return 'wave';
     }
+    if (
+      rqSol >= p.gradMinRqSol &&
+      b.peakPrice > 0 &&
+      price >= b.peakPrice * 0.9 &&
+      shortWindowBroad(b, now, p.gradShortBuyers, p.gradShortNetSol, p.maxSellRatio)
+    ) {
+      return 'grad';
+    }
     if (now - b.created < p.minAge) return null;
     if (rqSol < p.minRqSol) return null;
     if (!momentumFlowOk(b, now)) return null;
@@ -576,10 +622,10 @@ export function createStrategy(p: Params = DEFAULT_PARAMS): Bot {
           }
         }
         let exit = h.exiting;
-        if (!exit && cost > 0 && cv.value < cost * (1 - p.stopLoss)) exit = true;
+        if (!exit && cost > 0 && h.peakValue < cost * p.stopStandDownRatio && cv.value < cost * (1 - p.stopLoss)) exit = true;
         if (!exit && b.creatorSold && b.maxCreatorSellSol >= p.creatorSellExitSol) exit = true;
         if (!exit && !riding && cost > 0 && h.peakValue >= cost * (1 + p.trailArm) && cv.value < h.peakValue * (1 - p.trail)) exit = true;
-        if (!exit && !riding && cv.value >= cost * p.fadeMinRatio && netFlow(b, now, p.fadeWindow) < -p.fadeNetSol) exit = true;
+        if (!exit && !riding && h.peakValue < cost * p.fadeStandDownRatio && cv.value >= cost * p.fadeMinRatio && netFlow(b, now, p.fadeWindow) < -p.fadeNetSol) exit = true;
         if (!exit && now - h.opened > p.maxHold && cv.value < cost * (1 + p.holdIfUp)) exit = true;
         if (!exit && now - b.lastTradeSlot > p.staleSlots) exit = true;
         if (!exit && now - h.opened > p.deadSlots && cv.value < cost * p.deadRatio) exit = true;
@@ -631,20 +677,26 @@ export function createStrategy(p: Params = DEFAULT_PARAMS): Bot {
           if (b.entries >= p.maxEntries) continue;
           const shape = shapeOf(b, now, price, rqSol);
           if (shape === null) continue;
-          tag = shape === 'wave' ? 'w' : shape === 'flush' ? 'f' : 'm';
-          const mult = shape === 'wave' ? p.waveMult : shape === 'flush' ? p.flushMult : 1;
+          tag = shape === 'wave' ? 'w' : shape === 'flush' ? 'f' : shape === 'grad' ? 'g' : 'm';
+          const mult = shape === 'wave' ? p.waveMult : shape === 'flush' ? p.flushMult : shape === 'grad' ? p.gradMult : 1;
           stakeTarget = p.stakeSol * mult * govScale;
           want = Math.min(p.initialSol, stakeTarget);
         } else {
-          if (h.exiting || !h.filled || h.invested >= h.stakeTarget - p.minBuySol) continue;
+          if (h.exiting || !h.filled) continue;
           const pos = state.positions.get(mint);
           if (pos === undefined) continue;
+          const costNow = Number(pos.cost_lamports) / LAMPORTS;
+          const extTarget =
+            costNow > 0 && h.lastValue >= costNow * p.runnerExtMinRatio
+              ? h.stakeTarget * p.runnerExtMult
+              : h.stakeTarget;
+          if (h.invested >= extTarget - p.minBuySol) continue;
           if (b.creatorSold) continue;
           if (price < h.lastAddPrice * (1 + p.addStep)) continue;
-          if (h.lastValue < (Number(pos.cost_lamports) / LAMPORTS) * (1 + p.addIfUp)) continue;
+          if (h.lastValue < costNow * (1 + p.addIfUp)) continue;
           if (netFlow(b, now, p.window) < p.addNetSol) continue;
-          if (rqSol > p.maxRqSol) continue;
-          want = Math.min(p.addSol, h.stakeTarget - h.invested);
+          if (rqSol > p.addMaxRqSol) continue;
+          want = Math.min(p.addSol, extTarget - h.invested);
         }
         const capSol = Number(state.maxBuyLamports(mint)) / LAMPORTS;
         let amount = Math.min(capSol, want, p.maxExposureSol - exposure);
