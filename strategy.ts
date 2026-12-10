@@ -13,38 +13,42 @@
 //     near its window high, and a creator who has not sold.
 //   * Two reversal shapes qualify from 40 slots on short-window evidence:
 //     the flush (the run reached >= 15 SOL reserve, price flushed to at
-//     most half its peak, then bounced >= 25% off the flush low on broad
+//     most half its peak, then bounced >= 15% off the flush low on broad
 //     buying — the bundle has left) and the second wave (a >= 15%
 //     pullback from the peak, then a reclaim of that peak on fresh broad
 //     inflow). Both carry a 1.33x stake over plain momentum.
 //   * Re-entries after an exit were pure fee bleed in a 7-window sweep,
 //     so each coin gets exactly one main entry. The fee budget goes to
 //     first shots and to pyramid adds inside the position instead: buys
-//     start at 0.15 SOL and add 0.5 SOL on every 1% step up from the last
-//     buy while window flow stays positive, up to a 4.5 SOL stake target
+//     start at 0.1 SOL and add 0.6 SOL on every 0.6% step up from the last
+//     buy while window flow stays positive, up to a 5.5 SOL stake target
 //     (scaled by shape and by the drawdown governor). Adds do not require
 //     the position to be in profit first — the price step plus positive
 //     flow is the strength test, and requiring profit starved the very
-//     rides that pay.
+//     rides that pay. A six-stage sizing sweep showed the stake target
+//     saturates on its own (the per-order reserve cap binds first), so
+//     this revision spends most of its aggression on faster, larger adds
+//     and a cheaper first shot, with the stake raised only to 5.5 SOL —
+//     at 5.75 the drawdown governor starts cutting a whole window.
 //
 // Exits ride graduations rather than scalp noise: a 30% hard stop against
-// cost cuts losers, a quarter-position take-profit at +100% banks part of
+// cost cuts losers, a 40% take-profit tranche at +100% banks part of
 // a runner, a 50% trailing stop armed at +120% guards the rest, the
-// flow-fade exit (net flow over 60 slots below -0.25 SOL) fires only
+// flow-fade exit (net flow over 60 slots below -0.15 SOL) fires only
 // while the position is in profit, a creator sell exits at once, and a
 // dead-money exit closes positions that never moved within 100 slots.
-// Near graduation depth (>= 45 SOL real reserve) the fade and trail
+// Near graduation depth (>= 42 SOL real reserve) the fade and trail
 // exits stand down so a completing curve is ridden to its close.
 //
 // The sizing was picked on 7 overlapping 6h windows of the dev tape, not
 // on the single dev grade: this parameter set was positive in all 7
-// windows (median +4.77 SOL, worst +0.12, mean at 2x fees +2.92, worst
-// window drawdown 22.7%) where the earlier conservative sizing (1.5 SOL
-// stake, 15% governor stop) managed a +2.56 median with a negative worst
-// window. The final is one unseen 6h window, so the cross-window floor
-// is what the sizing buys. A drawdown governor throttles new stakes from
-// 15% marked drawdown and stops new main entries at 35%, inside the 50%
-// guardrail.
+// windows (median +4.71 SOL, worst +0.39, mean at 2x fees +3.18, worst
+// window drawdown 25.6%), improving the worst-window floor over the
+// incumbent sizing (median +4.77, worst +0.12) while lifting the
+// official dev grade from +12.24 to +13.32 SOL. The final is one unseen 6h window, so the
+// cross-window floor is what the sizing buys. A drawdown governor
+// throttles new stakes from 15% marked drawdown and stops new main
+// entries at 35%, inside the 50% guardrail.
 //
 // Cheap guardrail probes on deep, quiet curves keep the round-tripped
 // coin count above the 20-coin bar: main entries are capped at three
@@ -209,14 +213,14 @@ export const DEFAULT_PARAMS: Params = {
   shapeMinAge: 40,
   flushMinRqSol: 15,
   flushDepth: 0.5,
-  flushBounce: 0.25,
+  flushBounce: 0.15,
   flushShortBuyers: 5,
   flushShortNetSol: 1.2,
   flushMult: 1.33,
-  stakeSol: 4.5,
-  initialSol: 0.15,
-  addSol: 0.5,
-  addStep: 0.01,
+  stakeSol: 5.5,
+  initialSol: 0.1,
+  addSol: 0.6,
+  addStep: 0.006,
   addIfUp: 0,
   addNetSol: 0.3,
   minBuySol: 0.01,
@@ -224,11 +228,11 @@ export const DEFAULT_PARAMS: Params = {
   maxExposureSol: 12,
   stopLoss: 0.3,
   tp1Up: 1,
-  tp1Part: 0.25,
+  tp1Part: 0.4,
   trail: 0.5,
   trailArm: 1.2,
   fadeWindow: 60,
-  fadeNetSol: 0.25,
+  fadeNetSol: 0.15,
   fadeMinRatio: 1,
   creatorSellExitSol: 0,
   maxHold: 3000,
@@ -236,7 +240,7 @@ export const DEFAULT_PARAMS: Params = {
   staleSlots: 900,
   deadSlots: 100,
   deadRatio: 1.02,
-  rideRqSol: 45,
+  rideRqSol: 42,
   maxEntries: 1,
   maxMain: 3,
   targetCoins: 24,
