@@ -14,8 +14,9 @@
 // All trading judgement lives in strategy.ts. This module only wires that
 // strategy into the harness: it builds one strategy instance with the
 // default parameter set, sanity-checks its shape, and forwards each harness
-// callback to it. The defaults are the cross-window sizing choice: a 4.5 SOL
-// stake, 1% adds, and a 30% stop.
+// callback to it. The defaults are the cross-window sizing choice: a 5.5 SOL
+// stake, 0.6 SOL adds on 0.6% steps from a 0.1 SOL first shot, a 40%
+// take-profit tranche at +100%, and a 30% stop.
 
 import {
   runBot,
