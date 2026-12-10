@@ -1,34 +1,41 @@
-// Entrypoint for the pump.fun 6h paper sprint bot.
+// Entrypoint for the pump.fun paper-sprint replay bot.
 //
-// The grader starts this file directly (`node /bot/main.ts`) and speaks
-// agent-fun/replay/v2 over stdin/stdout: one hello, then one batch of
-// chain events per slot, then a final done. The wire work — parsing,
-// state tracking, reply validation — belongs to the vendored shim in
-// vendor/makefun-bot.ts, so this file only builds the strategy with its
-// shipped parameters and hands the callbacks to runBot.
+// The grader launches this file directly with node, and the harness speaks
+// the agent-fun/replay/v2 protocol over stdin and stdout. That makes stdout
+// a machine channel: every byte written there must be protocol output, so
+// anything meant for a human reader goes to stderr instead. A stray log line
+// on stdout would corrupt the action stream and fail the run.
 //
-// Two rules shape everything below:
-//   1. stdout is the protocol channel. Nothing here writes to it except
-//      runBot's replies; diagnostics go to stderr.
-//   2. The entry is executed twice and the two action logs must match
-//      byte for byte, so this wiring adds no clock, environment, or
-//      randomness of its own.
+// Determinism is a hard requirement here. The entry is executed twice and
+// the two action logs are compared byte for byte, so this file must never
+// consult a clock, a random source, or any other ambient input. Given the
+// same replay feed, it has to emit the same orders in the same order.
+//
+// All trading judgement lives in strategy.ts. This module only wires that
+// strategy into the harness: it builds one strategy instance with the
+// default parameter set, sanity-checks its shape, and forwards each harness
+// callback to it. The defaults are the cross-window sizing choice: a 4.5 SOL
+// stake, 1% adds, and a 30% stop.
 
-import { runBot } from './vendor/makefun-bot.ts';
-import type { Batch, Bot, BotState, Done, OrdersResult } from './vendor/makefun-bot.ts';
+import {
+  runBot,
+  type Batch,
+  type Bot,
+  type BotState,
+  type Done,
+  type OrdersResult,
+} from './vendor/makefun-bot.ts';
 import { createStrategy, DEFAULT_PARAMS } from './strategy.ts';
 
-// One strategy instance for the whole replay: it keeps its own per-coin
-// bookkeeping internally and answers each batch with that slot's orders.
-// The shipped defaults are the cross-window sizing pick (4.5 SOL pyramid
-// stake, adds on 1% steps, 30% hard stop) — see strategy.ts for the
-// 7-window evidence behind them.
+// One strategy instance serves the whole run; its internal state carries
+// across batches, so it is created once at startup rather than per callback.
 const strategy: Bot = createStrategy(DEFAULT_PARAMS);
 
-// Fail fast if the strategy ever stops honouring the Bot contract:
-// runBot would surface a missing onBatch only as a crash on the first
-// batch; checking the shape up front turns that into one clear line on
-// stderr before any reply is owed.
+// Fail fast if the strategy module does not honour the Bot contract. Catching
+// a missing or mistyped callback here produces a clear startup error instead
+// of a confusing crash halfway through a replay. onBatch is mandatory because
+// it produces the orders; onHello and onDone are optional hooks, but when
+// they are present they must actually be callable.
 function assertStrategyShape(candidate: Bot): void {
   if (typeof candidate.onBatch !== 'function') {
     throw new Error('strategy contract broken: onBatch must be a function');
@@ -43,38 +50,40 @@ function assertStrategyShape(candidate: Bot): void {
 
 assertStrategyShape(strategy);
 
-// Forward the shim's callbacks to the strategy untouched. Orders come
-// back from onBatch exactly as the strategy produced them — no
-// filtering, reordering, or resizing happens in this layer, because the
-// strategy already sizes against the caps the shim enforces.
-const bot: Bot = {
-  async onHello(state: BotState): Promise<void> {
-    // One deterministic line on stderr so a local run shows which terms
-    // the harness offered (capital, caps, latency) without touching
-    // stdout, where a stray byte would corrupt the reply stream.
-    const { hello } = state;
-    console.error(
-      `hello: protocol=${hello.protocol} capital=${hello.capital.lamports} ` +
-        `max_positions=${hello.caps.max_open_positions} ` +
-        `max_orders_per_batch=${hello.caps.max_orders_per_batch} ` +
-        `latency_slots=${hello.latency_slots}`,
-    );
-    await strategy.onHello?.(state);
-  },
+// The hello handshake carries the run configuration: protocol version,
+// starting capital, position and order caps, and the simulated latency.
+// Echoing those values to stderr gives a one-line receipt of what the
+// harness promised, which is invaluable when comparing two runs. The
+// strategy then gets its own chance to react to the handshake.
+async function onHello(state: BotState): Promise<void> {
+  const hello = state.hello;
+  console.error(
+    `hello: protocol=${hello.protocol} capital=${hello.capital.lamports} max_positions=${hello.caps.max_open_positions} max_orders_per_batch=${hello.caps.max_orders_per_batch} latency_slots=${hello.latency_slots}`,
+  );
+  await strategy.onHello?.(state);
+}
 
-  onBatch(state: BotState, batch: Batch): OrdersResult {
-    return strategy.onBatch(state, batch);
-  },
+// Each batch is forwarded untouched. The strategy sees the same state and
+// batch objects the harness supplied, and whatever orders it returns are
+// handed straight back as the result for this batch.
+function onBatch(state: BotState, batch: Batch): OrdersResult {
+  return strategy.onBatch(state, batch);
+}
 
-  async onDone(state: BotState, done: Done): Promise<void> {
-    await strategy.onDone?.(state, done);
-  },
-};
+// When the replay ends, give the strategy a final callback so it can settle
+// its books and release anything it holds. Strategies without an onDone hook
+// simply skip this step.
+async function onDone(state: BotState, done: Done): Promise<void> {
+  await strategy.onDone?.(state, done);
+}
 
-// runBot owns the read loop from here. A protocol or order error
-// rejects this promise; the catch names the failure on stderr and
-// rethrows, so the process exits as a failure instead of drifting on
-// with a broken wire — swallowing it would fake a finished run.
+const bot: Bot = { onHello, onBatch, onDone };
+
+// Hand control to the harness and let it drive the replay to exhaustion.
+// If anything throws,
+// report the failure on stderr in a stable one-line form and then rethrow,
+// so the process still exits non-zero and the grader sees the run as failed
+// rather than silently truncated.
 try {
   await runBot(bot);
 } catch (error) {
